@@ -174,6 +174,10 @@ static int fromhex(char c) {
   return ((c - 'A' + 10) & 0xf);
 }
 
+static int fromhex4(const char *c) {
+  return (fromhex(c[0]) << 12) + (fromhex(c[1]) << 8) + (fromhex(c[2]) << 4) + fromhex(c[3]);
+}
+
 static void output_utf8(luaL_Buffer *buf, int c) {
   char space[4];
   char *b = space;
@@ -193,7 +197,8 @@ static void push_string(JSN_DATA *data, struct jsonsl_state_st *state) {
   luaL_buffinit(data->L, &b);
   int i;
   const char *c = get_state_buffer(data, state) + 1;
-  for (i = 0; i < state->pos_cur - state->pos_begin - 1; i++) {
+  int len = state->pos_cur - state->pos_begin - 1;
+  for (i = 0; i < len; i++) {
     int nc = c[i];
     if (nc == '\\') {
       i++;
@@ -215,10 +220,16 @@ static void push_string(JSN_DATA *data, struct jsonsl_state_st *state) {
           nc = '\t';
           break;
         case 'u':
-          nc = fromhex(c[++i]) << 12;
-          nc += fromhex(c[++i]) << 8;
-          nc += fromhex(c[++i]) << 4;
-          nc += fromhex(c[++i])     ;
+          nc = fromhex4(c + i + 1);
+          i += 4;
+          // Characters above U+FFFF are escaped as a surrogate pair: \ud83d\ude00
+          if (nc >= 0xd800 && nc < 0xdc00 && i + 6 < len && c[i + 1] == '\\' && c[i + 2] == 'u') {
+            int low = fromhex4(c + i + 3);
+            if (low >= 0xdc00 && low < 0xe000) {
+              nc = 0x10000 + ((nc - 0xd800) << 10) + (low - 0xdc00);
+              i += 6;
+            }
+          }
           output_utf8(&b, nc);
           continue;
       }
@@ -788,6 +799,8 @@ static void encode_lua_object(lua_State *L, ENC_DATA *data, int argno, const cha
           luaL_addstring(&b, value);
         } else if (*str == '"') {
           luaL_addstring(&b, "\\\"");
+        } else if (*str == '\\') {
+          luaL_addstring(&b, "\\\\");
         } else {
           luaL_addchar(&b, *str);
         }
